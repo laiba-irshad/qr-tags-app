@@ -1,0 +1,81 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function validTag(data) {
+      return data.keys().hasAll([
+          'ownerId', 'ownerName', 'publicPhone', 'allowCall',
+          'allowWhatsApp', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'label', 'ownerName', 'publicPhone',
+          'whatsAppPhone', 'instagramUrl', 'allowCall',
+          'allowWhatsApp', 'allowInstagramDM', 'createdAt'
+        ])
+        && data.ownerId is string
+        && (!('label' in data)
+          || (data.label is string && data.label.size() > 0 && data.label.size() <= 60))
+        && data.ownerName is string && data.ownerName.size() > 0 && data.ownerName.size() <= 60
+        && data.publicPhone is string
+        && (data.publicPhone == '' || data.publicPhone.matches('^[0-9]{7,15}$'))
+        && data.allowCall is bool
+        && data.allowWhatsApp is bool
+        && (!('allowInstagramDM' in data) || data.allowInstagramDM is bool)
+        && data.createdAt is timestamp
+        && (!data.allowCall || data.publicPhone.matches('^[0-9]{7,15}$'))
+        && (!data.allowWhatsApp
+          || (('whatsAppPhone' in data && data.whatsAppPhone.matches('^[0-9]{7,15}$'))
+            || (!('whatsAppPhone' in data) && data.publicPhone.matches('^[0-9]{7,15}$'))))
+        && (!('whatsAppPhone' in data)
+          || (data.whatsAppPhone is string
+            && (data.allowWhatsApp
+              ? data.whatsAppPhone.matches('^[0-9]{7,15}$')
+              : data.whatsAppPhone == '')))
+        && (!('instagramUrl' in data)
+          || (data.instagramUrl is string && data.instagramUrl.size() <= 500
+            && (data.instagramUrl == ''
+              || data.instagramUrl.matches('^https?://(www\\.)?instagram\\.com/.+'))))
+        && (!('allowInstagramDM' in data) || !data.allowInstagramDM
+          || ('instagramUrl' in data
+            && data.instagramUrl.matches('^https?://(www\\.)?instagram\\.com/.+')));
+    }
+
+    function ownsTag(id) {
+      return request.auth != null
+        && get(/databases/$(database)/documents/tags/$(id)).data.ownerId == request.auth.uid;
+    }
+
+    match /tags/{id} {
+      allow get: if true;
+      allow list: if request.auth != null && resource.data.ownerId == request.auth.uid;
+      allow create: if request.auth != null
+        && request.resource.data.ownerId == request.auth.uid
+        && validTag(request.resource.data);
+      allow update: if request.auth != null
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && validTag(request.resource.data);
+      allow delete: if request.auth != null && resource.data.ownerId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow create: if exists(/databases/$(database)/documents/tags/$(id))
+          && request.resource.data.keys().hasAll(['name', 'contact', 'text', 'handled', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['name', 'contact', 'text', 'handled', 'createdAt'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 60
+          && request.resource.data.contact is string
+          && request.resource.data.contact.size() > 0
+          && request.resource.data.contact.size() <= 120
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 400
+          && request.resource.data.handled == false
+          && request.resource.data.createdAt is timestamp;
+        allow read, delete: if ownsTag(id);
+        allow update: if ownsTag(id)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['handled'])
+          && request.resource.data.handled is bool;
+      }
+    }
+  }
+}
